@@ -17,6 +17,17 @@
           "type": "string",
           "description": "A short summary of the blog post"
         },
+        "coverImageUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^https://.+",
+          "description": "Optional Cloudinary HTTPS URL for the blog post cover image"
+        },
+        "coverImagePublicId": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional Cloudinary public ID for the blog post cover image"
+        },
         "createdAt": {
           "type": "timestamp",
           "description": "When the post was created"
@@ -35,6 +46,113 @@
         }
       },
       "required": ["title", "content", "createdAt", "authorId", "published"]
+    },
+    "VideoInsight": {
+      "title": "VideoInsight",
+      "description": "A published, draft, or unpublished legal video insight (no categories or tags)",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "The display title of the video insight"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "description": "Unique URL-safe slug used at /video-insights/{slug}"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 3000,
+          "description": "Short description displayed on the video page and in social share previews"
+        },
+        "videoUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 1000,
+          "pattern": "^https://.+",
+          "description": "Public HTTPS delivery URL for the uploaded video file"
+        },
+        "videoPublicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Storage identifier used for server-side deletion"
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 1000,
+          "pattern": "^https://.+",
+          "description": "Public HTTPS URL for the video thumbnail image"
+        },
+        "thumbnailPublicId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional storage identifier when a custom thumbnail image was uploaded"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "published", "unpublished"],
+          "description": "Publication state of the video"
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Whether the video is highlighted in the featured section"
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "The UID of the admin who uploaded the video"
+        },
+        "createdAt": {
+          "type": "timestamp",
+          "description": "When the video record was created"
+        },
+        "updatedAt": {
+          "type": "timestamp",
+          "description": "When the video record was last updated"
+        },
+        "publishedAt": {
+          "type": "timestamp",
+          "description": "When the video was published (present only when published or previously published)"
+        }
+      },
+      "required": [
+        "title",
+        "slug",
+        "description",
+        "videoUrl",
+        "videoPublicId",
+        "thumbnailUrl",
+        "status",
+        "featured",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VideoSlug": {
+      "title": "VideoSlug",
+      "description": "Lookup record enforcing unique video slugs across /videos",
+      "type": "object",
+      "properties": {
+        "videoId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "The document ID of the video owning this slug"
+        }
+      },
+      "required": ["videoId"]
     },
     "User": {
       "title": "User",
@@ -59,6 +177,18 @@
         "$ref": "#/entities/BlogPost"
       },
       "description": "Collection of all blog posts"
+    },
+    "/videos/{videoId}": {
+      "schema": {
+        "$ref": "#/entities/VideoInsight"
+      },
+      "description": "Collection of all video insights metadata (no binary video files, no categories)"
+    },
+    "/videoSlugs/{slug}": {
+      "schema": {
+        "$ref": "#/entities/VideoSlug"
+      },
+      "description": "Unique slug index documents linking a slug to a videoId"
     },
     "/users/{userId}": {
       "schema": {

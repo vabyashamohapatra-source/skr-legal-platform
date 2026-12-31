@@ -11,6 +11,7 @@ export default function Navbar() {
     { name: 'Practice Areas', href: '/#practice' },
     { name: 'Experience', href: '/#experience' },
     { name: 'Blog', href: '/blog' },
+    { name: 'Learnings', href: '/video-insights' },
     { name: 'Contact', href: '/#contact' },
   ];
 

@@ -99,6 +99,7 @@ export default function Home() {
     { name: 'Practice Areas', href: '#practice' },
     { name: 'Experience', href: '#experience' },
     { name: 'Blog', href: '/blog', isRoute: true },
+    { name: 'Learnings', href: '/video-insights', isRoute: true },
     { name: 'Contact', href: '#contact' },
   ];
 

@@ -3,6 +3,7 @@ import {
   collection, 
   query, 
   orderBy, 
+  limit,
   onSnapshot, 
   addDoc, 
   updateDoc, 
@@ -12,16 +13,31 @@ import {
 } from 'firebase/firestore';
 import { signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from '../firebase';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 import { format } from 'date-fns';
-import { Plus, Edit2, Trash2, LogOut, FileText, Check, X } from 'lucide-react';
+import { 
+  Plus, Edit2, Trash2, LogOut, FileText, Check, X, 
+  Eye, ArrowLeft, Send, Bookmark, LayoutDashboard, Film, ImagePlus
+} from 'lucide-react';
+import Markdown from 'react-markdown';
+import rehypeRaw from 'rehype-raw';
 import Navbar from '../components/Navbar';
+import RichTextEditor from '../components/RichTextEditor';
+import AdminVideos from '../components/AdminVideos';
+import { VideoInsight } from '../utils/video';
+import { validateImageFile, uploadMediaFile, isSafeHttpsUrl } from '../utils/media';
+import { 
+  sanitizeBlogContent, 
+  safeMarkdownComponents 
+} from '../utils/sanitize';
 
 interface BlogPost {
   id: string;
   title: string;
   content: string;
   excerpt: string;
+  coverImageUrl?: string;
+  coverImagePublicId?: string;
   createdAt: any;
   published: boolean;
   authorId: string;
@@ -29,24 +45,43 @@ interface BlogPost {
 
 export default function Admin() {
   const [user, setUser] = useState<any>(null);
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'blogs' | 'videos'>('dashboard');
+  const [startNewVideo, setStartNewVideo] = useState(false);
   const [posts, setPosts] = useState<BlogPost[]>([]);
+  const [videos, setVideos] = useState<VideoInsight[]>([]);
   const [loading, setLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
   const [currentPost, setCurrentPost] = useState<Partial<BlogPost>>({});
   const [error, setError] = useState('');
+  const [successMessage, setSuccessMessage] = useState('');
+  const [showPreviewModal, setShowPreviewModal] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const [coverProgress, setCoverProgress] = useState(0);
 
   useEffect(() => {
+    let unsubPosts: (() => void) | undefined;
+    let unsubVideos: (() => void) | undefined;
+
     const unsubscribeAuth = onAuthStateChanged(auth, (currentUser) => {
+      unsubPosts?.();
+      unsubVideos?.();
       setUser(currentUser);
       if (currentUser) {
-        fetchPosts();
+        unsubPosts = fetchPosts();
+        unsubVideos = fetchVideos();
       } else {
         setPosts([]);
+        setVideos([]);
         setLoading(false);
       }
     });
 
-    return () => unsubscribeAuth();
+    return () => {
+      unsubPosts?.();
+      unsubVideos?.();
+      unsubscribeAuth();
+    };
   }, []);
 
   const fetchPosts = () => {
@@ -62,6 +97,19 @@ export default function Admin() {
       console.error("Error fetching posts:", err);
       setError("Failed to load posts. You might not have permission.");
       setLoading(false);
+    });
+  };
+
+  const fetchVideos = () => {
+    const q = query(collection(db, 'videos'), orderBy('createdAt', 'desc'), limit(100));
+    return onSnapshot(q, (snapshot) => {
+      const videosData = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      })) as VideoInsight[];
+      setVideos(videosData);
+    }, (err) => {
+      console.error("Error fetching videos:", err);
     });
   };
 
@@ -83,42 +131,102 @@ export default function Admin() {
     }
   };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSavePost = async (publishStatus: boolean) => {
     setError('');
-    
-    if (!currentPost.title || !currentPost.content) {
-      setError('Title and content are required.');
+    setSuccessMessage('');
+
+    if (!currentPost.title || !currentPost.title.trim()) {
+      setError('Please enter an article title.');
       return;
     }
 
+    const contentHtml = currentPost.content || '';
+    if (!contentHtml.trim() || contentHtml === '<p></p>') {
+      setError('Please write some content for the article.');
+      return;
+    }
+
+    setSaving(true);
+    const cleanContent = sanitizeBlogContent(contentHtml);
+
+    const cleanCoverUrl =
+      currentPost.coverImageUrl && isSafeHttpsUrl(currentPost.coverImageUrl)
+        ? currentPost.coverImageUrl
+        : '';
+    const cleanCoverPublicId = cleanCoverUrl ? currentPost.coverImagePublicId || '' : '';
+
     try {
       if (currentPost.id) {
-        // Update
+        // Update existing post
         const postRef = doc(db, 'posts', currentPost.id);
         await updateDoc(postRef, {
-          title: currentPost.title,
-          content: currentPost.content,
-          excerpt: currentPost.excerpt || '',
-          published: currentPost.published || false,
+          title: currentPost.title.trim(),
+          content: cleanContent,
+          excerpt: currentPost.excerpt ? currentPost.excerpt.trim() : '',
+          coverImageUrl: cleanCoverUrl,
+          coverImagePublicId: cleanCoverPublicId,
+          published: publishStatus,
           updatedAt: serverTimestamp()
         });
+        setSuccessMessage(publishStatus ? 'Post updated and published!' : 'Draft saved successfully!');
       } else {
-        // Create
+        // Create new post
         await addDoc(collection(db, 'posts'), {
-          title: currentPost.title,
-          content: currentPost.content,
-          excerpt: currentPost.excerpt || '',
-          published: currentPost.published || false,
+          title: currentPost.title.trim(),
+          content: cleanContent,
+          excerpt: currentPost.excerpt ? currentPost.excerpt.trim() : '',
+          coverImageUrl: cleanCoverUrl,
+          coverImagePublicId: cleanCoverPublicId,
+          published: publishStatus,
           authorId: user.uid,
-          createdAt: serverTimestamp()
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
         });
+        setSuccessMessage(publishStatus ? 'New post published successfully!' : 'Draft saved successfully!');
       }
+
       setIsEditing(false);
       setCurrentPost({});
-    } catch (err) {
+      setShowPreviewModal(false);
+    } catch (err: any) {
       console.error("Save error:", err);
-      setError("Failed to save post. Check permissions.");
+      setError("Failed to save post. Please check permissions.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCoverImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setError('');
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const validationError = validateImageFile(file, 'cover image');
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    setUploadingCover(true);
+    setCoverProgress(0);
+    try {
+      const uploaded = await uploadMediaFile(
+        file,
+        'blog',
+        (pct) => setCoverProgress(pct),
+        file.name
+      );
+      setCurrentPost(prev => ({
+        ...prev,
+        coverImageUrl: uploaded.secureUrl,
+        coverImagePublicId: uploaded.publicId,
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to upload cover image.');
+    } finally {
+      setUploadingCover(false);
+      setCoverProgress(0);
     }
   };
 
@@ -138,7 +246,12 @@ export default function Admin() {
   };
 
   const handleCreateNew = () => {
-    setCurrentPost({ published: false });
+    setCurrentPost({ 
+      title: '', 
+      excerpt: '', 
+      content: '', 
+      published: false 
+    });
     setIsEditing(true);
   };
 
@@ -162,7 +275,7 @@ export default function Admin() {
             <FileText size={24} />
           </div>
           <h1 className="font-serif text-3xl mb-4">Admin Portal</h1>
-          <p className="text-gray-400 font-light mb-8">Sign in to manage your blog posts.</p>
+          <p className="text-gray-400 font-light mb-8">Sign in to manage your blog posts and learnings.</p>
           
           {error && <p className="text-red-400 text-sm mb-4">{error}</p>}
           
@@ -182,13 +295,14 @@ export default function Admin() {
       <Navbar />
       
       <main className="pt-32 pb-24 px-6 md:px-12 max-w-7xl mx-auto">
-        <div className="flex justify-between items-center mb-12">
+        {/* Dashboard Header */}
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
           <div>
-            <h1 className="font-serif text-4xl mb-2">Dashboard</h1>
+            <h1 className="font-serif text-4xl mb-2">Admin Portal</h1>
             <p className="text-gray-400 font-light text-sm">Logged in as {user.email}</p>
           </div>
-          <div className="flex space-x-4">
-            {!isEditing && (
+          <div className="flex items-center space-x-3">
+            {activeTab === 'blogs' && !isEditing && (
               <button 
                 onClick={handleCreateNew}
                 className="flex items-center px-6 py-3 bg-[#d4af37] text-[#050a30] uppercase tracking-widest text-xs font-bold hover:bg-white transition-colors"
@@ -198,147 +312,521 @@ export default function Admin() {
             )}
             <button 
               onClick={handleLogout}
-              className="flex items-center px-6 py-3 border border-white/20 hover:border-white transition-colors uppercase tracking-widest text-xs font-bold"
+              className="flex items-center px-5 py-3 border border-white/20 hover:border-white transition-colors uppercase tracking-widest text-xs font-bold"
             >
               <LogOut size={16} className="mr-2" /> Logout
             </button>
           </div>
         </div>
 
+        {/* Admin Navigation Tabs */}
+        <div className="flex flex-wrap gap-2 border-b border-white/10 mb-8 pb-4">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('dashboard');
+              setIsEditing(false);
+            }}
+            className={`inline-flex items-center px-5 py-2.5 text-xs uppercase tracking-widest font-bold transition-colors rounded-sm border ${
+              activeTab === 'dashboard'
+                ? 'bg-[#d4af37] text-[#050a30] border-[#d4af37]'
+                : 'bg-[#0a1142] text-gray-300 border-white/10 hover:border-[#d4af37]/50 hover:text-white'
+            }`}
+          >
+            <LayoutDashboard size={15} className="mr-2" /> Dashboard
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('blogs')}
+            className={`inline-flex items-center px-5 py-2.5 text-xs uppercase tracking-widest font-bold transition-colors rounded-sm border ${
+              activeTab === 'blogs'
+                ? 'bg-[#d4af37] text-[#050a30] border-[#d4af37]'
+                : 'bg-[#0a1142] text-gray-300 border-white/10 hover:border-[#d4af37]/50 hover:text-white'
+            }`}
+          >
+            <FileText size={15} className="mr-2" /> Manage Blogs
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('videos');
+              setIsEditing(false);
+            }}
+            className={`inline-flex items-center px-5 py-2.5 text-xs uppercase tracking-widest font-bold transition-colors rounded-sm border ${
+              activeTab === 'videos'
+                ? 'bg-[#d4af37] text-[#050a30] border-[#d4af37]'
+                : 'bg-[#0a1142] text-gray-300 border-white/10 hover:border-[#d4af37]/50 hover:text-white'
+            }`}
+          >
+            <Film size={15} className="mr-2" /> Manage Videos
+          </button>
+        </div>
+
+        {/* Notifications */}
         {error && (
-          <div className="bg-red-900/20 border border-red-500/50 text-red-400 p-4 mb-8 flex justify-between items-center">
+          <div className="bg-red-900/20 border border-red-500/50 text-red-400 p-4 mb-6 flex justify-between items-center rounded-sm">
             <p className="text-sm">{error}</p>
             <button onClick={() => setError('')}><X size={16} /></button>
           </div>
         )}
 
-        {isEditing ? (
+        {successMessage && (
+          <div className="bg-emerald-950/40 border border-emerald-500/50 text-emerald-300 p-4 mb-6 flex justify-between items-center rounded-sm">
+            <p className="text-sm">{successMessage}</p>
+            <button onClick={() => setSuccessMessage('')}><X size={16} /></button>
+          </div>
+        )}
+
+        {/* Overview Dashboard Tab */}
+        {activeTab === 'dashboard' ? (
+          <div className="grid md:grid-cols-2 gap-6">
+            <div className="bg-[#0a1142] border border-white/10 p-8 rounded-sm flex flex-col">
+              <div className="flex items-center justify-between mb-6">
+                <div className="w-12 h-12 rounded-full border border-[#d4af37]/40 flex items-center justify-center text-[#d4af37]">
+                  <FileText size={22} />
+                </div>
+                <span className="text-xs uppercase tracking-widest text-gray-400">Written Articles</span>
+              </div>
+              <h2 className="font-serif text-2xl mb-2">Manage Blogs</h2>
+              <p className="text-sm text-gray-400 font-light mb-6">
+                {posts.filter(p => p.published).length} published &bull; {posts.filter(p => !p.published).length} drafts
+              </p>
+              <div className="flex flex-wrap gap-3 mt-auto">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('blogs')}
+                  className="px-5 py-2.5 border border-white/20 hover:border-[#d4af37] text-xs uppercase tracking-widest font-bold transition-colors rounded-sm"
+                >
+                  Open Blog Manager
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('blogs');
+                    handleCreateNew();
+                  }}
+                  className="inline-flex items-center px-5 py-2.5 bg-[#d4af37] hover:bg-white text-[#050a30] text-xs uppercase tracking-widest font-bold transition-colors rounded-sm"
+                >
+                  <Plus size={14} className="mr-1.5" /> New Post
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-[#0a1142] border border-white/10 p-8 rounded-sm flex flex-col">
+              <div className="flex items-center justify-between mb-6">
+                <div className="w-12 h-12 rounded-full border border-[#d4af37]/40 flex items-center justify-center text-[#d4af37]">
+                  <Film size={22} />
+                </div>
+                <span className="text-xs uppercase tracking-widest text-gray-400">Video Briefings</span>
+              </div>
+              <h2 className="font-serif text-2xl mb-2">Manage Videos</h2>
+              <p className="text-sm text-gray-400 font-light mb-6">
+                {videos.filter(v => v.status === 'published').length} published &bull; {videos.filter(v => v.status !== 'published').length} drafts / unpublished
+              </p>
+              <div className="flex flex-wrap gap-3 mt-auto">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('videos')}
+                  className="px-5 py-2.5 border border-white/20 hover:border-[#d4af37] text-xs uppercase tracking-widest font-bold transition-colors rounded-sm"
+                >
+                  Open Video Manager
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStartNewVideo(true);
+                    setActiveTab('videos');
+                  }}
+                  className="inline-flex items-center px-5 py-2.5 bg-[#d4af37] hover:bg-white text-[#050a30] text-xs uppercase tracking-widest font-bold transition-colors rounded-sm"
+                >
+                  <Plus size={14} className="mr-1.5" /> Add New Video
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : activeTab === 'videos' ? (
+          <AdminVideos
+            user={user}
+            videos={videos}
+            startInCreateMode={startNewVideo}
+            onCreateModeHandled={() => setStartNewVideo(false)}
+          />
+        ) : isEditing ? (
           <motion.div 
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 15 }}
             animate={{ opacity: 1, y: 0 }}
-            className="bg-[#0a1142] border border-white/5 p-8"
+            className="bg-[#0a1142] border border-white/10 p-6 md:p-8 rounded-sm"
           >
-            <h2 className="font-serif text-2xl mb-8">{currentPost.id ? 'Edit Post' : 'Create New Post'}</h2>
-            <form onSubmit={handleSave} className="space-y-6">
+            {/* Editor Top Bar */}
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-6 border-b border-white/10 mb-6">
               <div>
-                <label className="text-xs uppercase tracking-widest text-gray-400 block mb-2">Title</label>
+                <button
+                  type="button"
+                  onClick={() => setIsEditing(false)}
+                  className="flex items-center text-xs uppercase tracking-widest text-gray-400 hover:text-[#d4af37] transition-colors mb-2"
+                >
+                  <ArrowLeft size={14} className="mr-1" /> Back to all posts
+                </button>
+                <h2 className="font-serif text-2xl">
+                  {currentPost.id ? 'Edit Article' : 'Compose New Article'}
+                </h2>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {/* Preview Button */}
+                <button
+                  type="button"
+                  onClick={() => setShowPreviewModal(true)}
+                  className="flex items-center px-4 py-2.5 bg-white/5 hover:bg-white/10 border border-white/15 hover:border-white/30 text-gray-200 hover:text-white transition-colors text-xs font-medium uppercase tracking-wider rounded"
+                  title="Preview how this article will appear on the public website"
+                >
+                  <Eye size={15} className="mr-2 text-[#d4af37]" /> Preview Article
+                </button>
+
+                {/* Save Draft Button */}
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleSavePost(false)}
+                  className="flex items-center px-5 py-2.5 bg-white/10 hover:bg-white/15 border border-white/20 text-white transition-colors text-xs font-medium uppercase tracking-wider rounded disabled:opacity-50"
+                  title="Save post as a private draft"
+                >
+                  <Bookmark size={15} className="mr-2 text-gray-300" /> Save Draft
+                </button>
+
+                {/* Publish Button */}
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleSavePost(true)}
+                  className="flex items-center px-6 py-2.5 bg-[#d4af37] hover:bg-[#c49f2f] text-[#050a30] transition-colors text-xs font-bold uppercase tracking-widest rounded shadow-sm disabled:opacity-50"
+                  title="Publish this article live to the website"
+                >
+                  <Send size={14} className="mr-2" /> Publish
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-6">
+              {/* Title Field */}
+              <div>
+                <label className="text-xs uppercase tracking-widest text-gray-400 block mb-2 font-medium">
+                  Article Title
+                </label>
                 <input 
                   type="text" 
                   value={currentPost.title || ''}
                   onChange={e => setCurrentPost({...currentPost, title: e.target.value})}
-                  className="w-full bg-transparent border-b border-white/20 pb-2 focus:outline-none focus:border-[#d4af37] transition-colors text-white text-xl font-serif"
-                  placeholder="Post Title"
+                  className="w-full bg-[#050a30] border border-white/10 px-4 py-3 focus:outline-none focus:border-[#d4af37] transition-colors text-white text-xl md:text-2xl font-serif rounded-sm"
+                  placeholder="Enter a descriptive headline..."
                   required
                 />
               </div>
               
+              {/* Excerpt Field */}
               <div>
-                <label className="text-xs uppercase tracking-widest text-gray-400 block mb-2">Excerpt (Short Summary)</label>
+                <label className="text-xs uppercase tracking-widest text-gray-400 block mb-2 font-medium">
+                  Brief Summary (Excerpt)
+                </label>
                 <textarea 
                   value={currentPost.excerpt || ''}
                   onChange={e => setCurrentPost({...currentPost, excerpt: e.target.value})}
                   rows={2}
-                  className="w-full bg-transparent border-b border-white/20 pb-2 focus:outline-none focus:border-[#d4af37] transition-colors text-white resize-none font-light"
-                  placeholder="Brief summary for the blog list..."
+                  className="w-full bg-[#050a30] border border-white/10 px-4 py-2.5 focus:outline-none focus:border-[#d4af37] transition-colors text-white text-sm resize-none font-light rounded-sm"
+                  placeholder="A short 1-2 sentence preview for the blog listing page..."
                 />
               </div>
 
+              {/* Optional Cover Image Upload */}
               <div>
-                <label className="text-xs uppercase tracking-widest text-gray-400 block mb-2">Content</label>
-                <textarea 
-                  value={currentPost.content || ''}
-                  onChange={e => setCurrentPost({...currentPost, content: e.target.value})}
-                  rows={15}
-                  className="w-full bg-transparent border border-white/10 p-4 focus:outline-none focus:border-[#d4af37] transition-colors text-white resize-y font-light leading-relaxed"
-                  placeholder="Write your post content here..."
-                  required
+                <label className="text-xs uppercase tracking-widest text-gray-400 block mb-2 font-medium">
+                  Cover Image (Optional)
+                </label>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4 bg-[#050a30] border border-white/10 p-4 rounded-sm">
+                  {currentPost.coverImageUrl && isSafeHttpsUrl(currentPost.coverImageUrl) ? (
+                    <div className="w-full sm:w-44 aspect-video overflow-hidden border border-white/10 rounded-sm shrink-0">
+                      <img
+                        src={currentPost.coverImageUrl}
+                        alt="Blog cover preview"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  ) : null}
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center px-4 py-2.5 bg-white/10 hover:bg-white/15 border border-white/20 text-white text-xs uppercase tracking-widest font-medium rounded cursor-pointer transition-colors">
+                      <ImagePlus size={14} className="mr-2 text-[#d4af37]" />
+                      {uploadingCover
+                        ? `Uploading ${coverProgress}%`
+                        : currentPost.coverImageUrl
+                          ? 'Change Cover Image'
+                          : 'Upload Cover Image'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                        disabled={uploadingCover}
+                        onChange={handleCoverImageUpload}
+                        className="hidden"
+                      />
+                    </label>
+
+                    {currentPost.coverImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCurrentPost(prev => ({
+                            ...prev,
+                            coverImageUrl: '',
+                            coverImagePublicId: '',
+                          }))
+                        }
+                        className="px-4 py-2.5 border border-white/15 hover:border-red-400/60 text-gray-300 hover:text-red-300 text-xs uppercase tracking-widest rounded transition-colors"
+                      >
+                        Remove
+                      </button>
+                    )}
+
+                    <span className="text-[11px] text-gray-400 font-light">
+                      JPG, JPEG, PNG, or WebP (max 10 MB)
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Visual Rich-Text Document Editor */}
+              <div>
+                <div className="flex justify-between items-center mb-2">
+                  <label className="text-xs uppercase tracking-widest text-gray-400 font-medium">
+                    Article Content
+                  </label>
+                  <span className="text-[11px] text-gray-400 font-light">
+                    Visual Editor (Word / Docs Style)
+                  </span>
+                </div>
+
+                <RichTextEditor 
+                  initialContent={currentPost.content || ''}
+                  onChange={(html) => setCurrentPost(prev => ({ ...prev, content: html }))}
                 />
               </div>
 
-              <div className="flex items-center space-x-3">
-                <input 
-                  type="checkbox" 
-                  id="published"
-                  checked={currentPost.published || false}
-                  onChange={e => setCurrentPost({...currentPost, published: e.target.checked})}
-                  className="w-4 h-4 accent-[#d4af37]"
-                />
-                <label htmlFor="published" className="text-sm text-gray-300">Publish immediately</label>
-              </div>
+              {/* Bottom Action Buttons */}
+              <div className="flex flex-wrap items-center justify-between gap-4 pt-6 border-t border-white/10">
+                <div className="flex items-center space-x-3">
+                  <span className="text-xs text-gray-400">
+                    Current Status: <span className={currentPost.published ? 'text-emerald-400 font-medium' : 'text-amber-400 font-medium'}>
+                      {currentPost.published ? 'Published' : 'Draft'}
+                    </span>
+                  </span>
+                </div>
 
-              <div className="flex space-x-4 pt-6 border-t border-white/10">
-                <button 
-                  type="submit"
-                  className="px-8 py-3 bg-[#d4af37] text-[#050a30] uppercase tracking-widest text-xs font-bold hover:bg-white transition-colors flex items-center"
-                >
-                  <Check size={16} className="mr-2" /> Save Post
-                </button>
-                <button 
-                  type="button"
-                  onClick={() => setIsEditing(false)}
-                  className="px-8 py-3 border border-white/20 hover:border-white transition-colors uppercase tracking-widest text-xs font-bold"
-                >
-                  Cancel
-                </button>
+                <div className="flex items-center space-x-3">
+                  <button 
+                    type="button"
+                    onClick={() => setIsEditing(false)}
+                    className="px-6 py-2.5 border border-white/20 hover:border-white transition-colors uppercase tracking-widest text-xs font-bold rounded"
+                  >
+                    Cancel
+                  </button>
+
+                  <button 
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSavePost(false)}
+                    className="px-6 py-2.5 bg-white/10 hover:bg-white/15 border border-white/20 text-white uppercase tracking-widest text-xs font-bold rounded disabled:opacity-50"
+                  >
+                    Save Draft
+                  </button>
+
+                  <button 
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSavePost(true)}
+                    className="px-8 py-2.5 bg-[#d4af37] hover:bg-[#c49f2f] text-[#050a30] uppercase tracking-widest text-xs font-bold transition-colors rounded shadow-sm disabled:opacity-50"
+                  >
+                    Publish
+                  </button>
+                </div>
               </div>
-            </form>
+            </div>
           </motion.div>
         ) : (
-          <div className="bg-[#0a1142] border border-white/5 overflow-hidden">
+          /* Post Table View */
+          <div className="bg-[#0a1142] border border-white/5 overflow-hidden rounded-sm">
             {posts.length === 0 ? (
-              <div className="p-12 text-center text-gray-400 font-light">
-                No posts found. Create your first post to get started.
+              <div className="p-16 text-center text-gray-400 font-light">
+                <FileText size={36} className="mx-auto text-gray-500 mb-3" />
+                <p className="text-lg font-serif mb-2">No posts found</p>
+                <p className="text-sm text-gray-400 mb-6">Create your first blog post to get started.</p>
+                <button 
+                  onClick={handleCreateNew}
+                  className="px-6 py-3 bg-[#d4af37] text-[#050a30] uppercase tracking-widest text-xs font-bold hover:bg-white transition-colors"
+                >
+                  Create Post
+                </button>
               </div>
             ) : (
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-white/10 text-xs uppercase tracking-widest text-gray-500">
-                    <th className="p-6 font-medium">Title</th>
-                    <th className="p-6 font-medium">Status</th>
-                    <th className="p-6 font-medium">Date</th>
-                    <th className="p-6 font-medium text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {posts.map(post => (
-                    <tr key={post.id} className="border-b border-white/5 hover:bg-white/5 transition-colors">
-                      <td className="p-6">
-                        <p className="font-serif text-lg">{post.title}</p>
-                      </td>
-                      <td className="p-6">
-                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${post.published ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'}`}>
-                          {post.published ? 'Published' : 'Draft'}
-                        </span>
-                      </td>
-                      <td className="p-6 text-sm text-gray-400 font-light">
-                        {post.createdAt?.toDate ? format(post.createdAt.toDate(), 'MMM d, yyyy') : 'Just now'}
-                      </td>
-                      <td className="p-6 text-right">
-                        <div className="flex justify-end space-x-3">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-white/10 text-xs uppercase tracking-widest text-gray-400 bg-white/5">
+                      <th className="p-6 font-medium">Title</th>
+                      <th className="p-6 font-medium">Status</th>
+                      <th className="p-6 font-medium">Date</th>
+                      <th className="p-6 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {posts.map(post => (
+                      <tr key={post.id} className="border-b border-white/5 hover:bg-white/5 transition-colors">
+                        <td className="p-6 font-serif text-lg max-w-md truncate">
+                          {post.title}
+                        </td>
+                        <td className="p-6">
+                          {post.published ? (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-emerald-950/60 text-emerald-400 border border-emerald-800/40">
+                              Published
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-amber-950/60 text-amber-400 border border-amber-800/40">
+                              Draft
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-6 text-sm text-gray-400 font-light whitespace-nowrap">
+                          {post.createdAt?.toDate ? format(post.createdAt.toDate(), 'MMM d, yyyy') : 'Recently'}
+                        </td>
+                        <td className="p-6 text-right whitespace-nowrap">
                           <button 
                             onClick={() => handleEdit(post)}
-                            className="p-2 text-gray-400 hover:text-[#d4af37] transition-colors"
-                            title="Edit"
+                            className="p-2 text-gray-400 hover:text-[#d4af37] transition-colors mr-2 rounded hover:bg-white/5"
+                            title="Edit post in visual document editor"
                           >
-                            <Edit2 size={18} />
+                            <Edit2 size={16} />
                           </button>
                           <button 
                             onClick={() => handleDelete(post.id)}
-                            className="p-2 text-gray-400 hover:text-red-400 transition-colors"
-                            title="Delete"
+                            className="p-2 text-gray-400 hover:text-red-400 transition-colors rounded hover:bg-white/5"
+                            title="Delete post"
                           >
-                            <Trash2 size={18} />
+                            <Trash2 size={16} />
                           </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
         )}
       </main>
+
+      {/* Live Article Preview Modal */}
+      <AnimatePresence>
+        {showPreviewModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 md:p-8 bg-black/85 backdrop-blur-sm overflow-y-auto">
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="bg-[#050a30] border border-[#d4af37]/40 w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl rounded-sm overflow-hidden"
+            >
+              {/* Modal Top Bar */}
+              <div className="bg-[#0a1142] px-6 py-4 border-b border-white/10 flex items-center justify-between">
+                <div className="flex items-center space-x-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#d4af37] animate-pulse" />
+                  <span className="text-xs uppercase tracking-widest text-[#d4af37] font-semibold">
+                    Live Public Article Preview
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPreviewModal(false)}
+                  className="text-gray-400 hover:text-white p-1 rounded transition-colors"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              {/* Modal Article Preview Body (Mirrors BlogPost.tsx layout) */}
+              <div className="flex-1 overflow-y-auto p-6 md:p-12 text-white">
+                <header className="mb-10 border-b border-white/10 pb-8">
+                  <div className="text-[#d4af37] text-xs uppercase tracking-widest mb-4">
+                    {format(new Date(), 'MMMM d, yyyy')} • Preview
+                  </div>
+                  <h1 className="font-serif text-3xl md:text-5xl leading-tight mb-6">
+                    {currentPost.title || 'Untitled Article'}
+                  </h1>
+                  <div className="flex items-center space-x-4">
+                    <div className="w-11 h-11 rounded-full bg-[#0a1142] border border-[#d4af37]/30 flex items-center justify-center overflow-hidden">
+                      <img 
+                        src="/file_00000000a67872098bfee02714bfa0a7.png" 
+                        alt="Saswat Kumar Rout" 
+                        className="w-full h-full object-cover" 
+                      />
+                    </div>
+                    <div>
+                      <p className="font-medium text-sm">Saswat Kumar Rout</p>
+                      <p className="text-xs text-gray-400 uppercase tracking-widest">Advocate</p>
+                    </div>
+                  </div>
+                </header>
+
+                {currentPost.coverImageUrl && isSafeHttpsUrl(currentPost.coverImageUrl) && (
+                  <div className="mb-10 aspect-video w-full overflow-hidden border border-white/10 rounded-sm">
+                    <img
+                      src={currentPost.coverImageUrl}
+                      alt={currentPost.title || 'Cover preview'}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                )}
+
+                <div className="prose prose-invert prose-lg max-w-none prose-headings:font-serif prose-headings:font-normal prose-a:text-[#d4af37] prose-p:text-gray-300 prose-p:font-light prose-p:leading-relaxed">
+                  {currentPost.content && currentPost.content !== '<p></p>' ? (
+                    <Markdown rehypePlugins={[rehypeRaw]} components={safeMarkdownComponents}>
+                      {sanitizeBlogContent(currentPost.content)}
+                    </Markdown>
+                  ) : (
+                    <p className="text-gray-500 italic">No content written yet.</p>
+                  )}
+                </div>
+              </div>
+
+              {/* Modal Footer Controls */}
+              <div className="bg-[#0a1142] px-6 py-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowPreviewModal(false)}
+                  className="px-5 py-2 border border-white/20 hover:border-white text-xs uppercase tracking-widest font-semibold transition-colors rounded"
+                >
+                  Return to Editor
+                </button>
+
+                <div className="flex items-center space-x-3">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSavePost(false)}
+                    className="px-5 py-2 bg-white/10 hover:bg-white/15 text-white border border-white/20 text-xs uppercase tracking-widest font-semibold transition-colors rounded"
+                  >
+                    Save as Draft
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSavePost(true)}
+                    className="px-6 py-2 bg-[#d4af37] hover:bg-[#c49f2f] text-[#050a30] text-xs uppercase tracking-widest font-bold transition-colors rounded shadow-sm"
+                  >
+                    Publish Now
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

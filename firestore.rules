@@ -3,19 +3,48 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // ===============================================================
+    // Default Deny Safety Net
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
     // Assumed Data Model
     // ===============================================================
     //
     // Collection: posts
     // Document ID: auto-generated
     // Fields:
-    //   - title: string (required, < 200 chars)
-    //   - content: string (required, < 100000 chars)
-    //   - excerpt: string (optional, < 500 chars)
+    //   - title: string (required, 1..200 chars)
+    //   - content: string (required, 1..100000 chars)
+    //   - excerpt: string (optional, 0..500 chars)
     //   - createdAt: timestamp (required, immutable)
     //   - updatedAt: timestamp (optional)
     //   - authorId: string (required, immutable)
     //   - published: boolean (required)
+    //
+    // Collection: videos
+    // Document ID: auto-generated
+    // Fields:
+    //   - title: string (required, 1..200 chars)
+    //   - slug: string (required, unique via /videoSlugs, 1..120 chars, lowercase hyphenated)
+    //   - description: string (required, 0..3000 chars)
+    //   - videoUrl: string (required, https:// URL, 8..1000 chars)
+    //   - videoPublicId: string (required, 1..300 chars)
+    //   - thumbnailUrl: string (required, https:// URL, 8..1000 chars)
+    //   - thumbnailPublicId: string (optional, 0..300 chars)
+    //   - status: string (required, enum: ['draft', 'published', 'unpublished'])
+    //   - featured: boolean (required)
+    //   - authorId: string (required, immutable)
+    //   - createdAt: timestamp (required, immutable)
+    //   - updatedAt: timestamp (required)
+    //   - publishedAt: timestamp or null (optional)
+    //
+    // Collection: videoSlugs
+    // Document ID: video slug (^[a-z0-9]+(?:-[a-z0-9]+)*$)
+    // Fields:
+    //   - videoId: string (required, valid ID)
     //
     // Collection: users
     // Document ID: user UID
@@ -28,9 +57,25 @@ service cloud.firestore {
     // ===============================================================
     // Helper Functions
     // ===============================================================
-    
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
     function isAuthenticated() {
       return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 1 && slug.size() <= 120 && slug.matches('^[a-z0-9]+(?:-[a-z0-9]+)*$');
     }
 
     function isAdmin() {
@@ -45,52 +90,93 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    function hasOnlyAllowedFields(fields) {
-      return request.resource.data.keys().hasOnly(fields);
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
     }
 
-    function hasRequiredFields(fields) {
-      return request.resource.data.keys().hasAll(fields);
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
     }
 
-    function validStringLength(field, minLen, maxLen) {
-      return request.resource.data[field] is string &&
-        request.resource.data[field].size() >= minLen &&
-        request.resource.data[field].size() <= maxLen;
+    function validStringLength(data, field, minLen, maxLen) {
+      return data[field] is string &&
+        data[field].size() >= minLen &&
+        data[field].size() <= maxLen;
     }
 
-    function isValidOptionalString(field, minLen, maxLen) {
-      return !(field in request.resource.data) ||
-             (request.resource.data[field] is string &&
-              request.resource.data[field].size() >= minLen &&
-              request.resource.data[field].size() <= maxLen);
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function isValidHttpsUrl(data, field) {
+      return validStringLength(data, field, 8, 1000) &&
+             data[field].matches('^https://.+');
     }
 
     function areImmutableFieldsUnchanged(fields) {
-      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+      return !incoming().diff(existing()).affectedKeys().hasAny(fields);
     }
 
     // ===============================================================
     // Domain Validators
     // ===============================================================
 
-    function isValidPost() {
-      return hasOnlyAllowedFields(['title', 'content', 'excerpt', 'createdAt', 'updatedAt', 'authorId', 'published']) &&
-             hasRequiredFields(['title', 'content', 'createdAt', 'authorId', 'published']) &&
-             validStringLength('title', 1, 200) &&
-             validStringLength('content', 1, 100000) &&
-             isValidOptionalString('excerpt', 0, 500) &&
-             request.resource.data.createdAt is timestamp &&
-             (!( 'updatedAt' in request.resource.data ) || request.resource.data.updatedAt is timestamp) &&
-             request.resource.data.authorId is string &&
-             request.resource.data.published is bool;
+    function isValidPost(data) {
+      return hasOnlyAllowedFields(data, [
+               'title', 'content', 'excerpt', 'coverImageUrl', 'coverImagePublicId',
+               'createdAt', 'updatedAt', 'authorId', 'published'
+             ]) &&
+             hasRequiredFields(data, ['title', 'content', 'createdAt', 'authorId', 'published']) &&
+             validStringLength(data, 'title', 1, 200) &&
+             validStringLength(data, 'content', 1, 100000) &&
+             isValidOptionalString(data, 'excerpt', 0, 500) &&
+             (!('coverImageUrl' in data) || data.coverImageUrl == '' || isValidHttpsUrl(data, 'coverImageUrl')) &&
+             isValidOptionalString(data, 'coverImagePublicId', 0, 300) &&
+             data.createdAt is timestamp &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp) &&
+             validStringLength(data, 'authorId', 1, 128) &&
+             data.published is bool;
     }
 
-    function isValidUser() {
-      return hasOnlyAllowedFields(['email', 'role']) &&
-             hasRequiredFields(['email', 'role']) &&
-             request.resource.data.email is string &&
-             request.resource.data.role in ['admin'];
+    function isValidVideo(data) {
+      return hasOnlyAllowedFields(data, [
+               'title', 'slug', 'description', 'videoUrl', 'videoPublicId',
+               'thumbnailUrl', 'thumbnailPublicId', 'status', 'featured',
+               'authorId', 'createdAt', 'updatedAt', 'publishedAt'
+             ]) &&
+             hasRequiredFields(data, [
+               'title', 'slug', 'description', 'videoUrl', 'videoPublicId',
+               'thumbnailUrl', 'status', 'featured', 'authorId', 'createdAt', 'updatedAt'
+             ]) &&
+             validStringLength(data, 'title', 1, 200) &&
+             isValidSlug(data.slug) &&
+             validStringLength(data, 'description', 0, 3000) &&
+             isValidHttpsUrl(data, 'videoUrl') &&
+             validStringLength(data, 'videoPublicId', 1, 300) &&
+             isValidHttpsUrl(data, 'thumbnailUrl') &&
+             isValidOptionalString(data, 'thumbnailPublicId', 0, 300) &&
+             data.status in ['draft', 'published', 'unpublished'] &&
+             data.featured is bool &&
+             validStringLength(data, 'authorId', 1, 128) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp);
+    }
+
+    function isValidVideoSlug(data) {
+      return hasOnlyAllowedFields(data, ['videoId']) &&
+             hasRequiredFields(data, ['videoId']) &&
+             isValidId(data.videoId);
+    }
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(data, ['email', 'role']) &&
+             hasRequiredFields(data, ['email', 'role']) &&
+             validStringLength(data, 'email', 3, 254) &&
+             data.role in ['admin'];
     }
 
     // ===============================================================
@@ -99,32 +185,86 @@ service cloud.firestore {
 
     match /posts/{postId} {
       // Anyone can read published posts. Admins can read all posts.
-      allow read: if (resource.data.published == true) || isAdmin();
-      
+      allow get: if isValidId(postId) && ((existing().published == true) || isAdmin());
+      allow list: if (existing().published == true) || isAdmin();
+
       // Only admins can create posts. authorId must match their UID.
-      allow create: if isAdmin() && 
-                    isValidPost() && 
-                    request.resource.data.authorId == request.auth.uid;
-      
+      allow create: if isAdmin() &&
+                    isValidId(postId) &&
+                    isValidPost(incoming()) &&
+                    incoming().authorId == request.auth.uid;
+
       // Only admins can update posts. authorId and createdAt must not change.
-      allow update: if isAdmin() && 
-                    isValidPost() && 
+      allow update: if isAdmin() &&
+                    isValidId(postId) &&
+                    isValidPost(incoming()) &&
                     areImmutableFieldsUnchanged(['authorId', 'createdAt']);
-                    
+
       // Only admins can delete posts.
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && isValidId(postId);
+    }
+
+    match /videos/{videoId} {
+      // Public visitors can only view published videos. Admins can view all videos.
+      allow get: if isValidId(videoId) && ((existing().status == 'published') || isAdmin());
+      allow list: if (existing().status == 'published') || isAdmin();
+
+      // Only verified admins can create videos with server timestamps and atomic unique slug lock.
+      allow create: if isAdmin() &&
+                    isValidId(videoId) &&
+                    isValidVideo(incoming()) &&
+                    incoming().authorId == request.auth.uid &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time &&
+                    existsAfter(/databases/$(database)/documents/videoSlugs/$(incoming().slug)) &&
+                    getAfter(/databases/$(database)/documents/videoSlugs/$(incoming().slug)).data.videoId == videoId;
+
+      // Only verified admins can update videos. authorId and createdAt are immutable.
+      allow update: if isAdmin() &&
+                    isValidId(videoId) &&
+                    isValidVideo(incoming()) &&
+                    incoming().authorId == existing().authorId &&
+                    incoming().createdAt == existing().createdAt &&
+                    incoming().updatedAt == request.time &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'title', 'slug', 'description', 'videoUrl', 'videoPublicId',
+                      'thumbnailUrl', 'thumbnailPublicId', 'status', 'featured',
+                      'publishedAt', 'updatedAt'
+                    ]) &&
+                    (incoming().slug == existing().slug ||
+                     (existsAfter(/databases/$(database)/documents/videoSlugs/$(incoming().slug)) &&
+                      getAfter(/databases/$(database)/documents/videoSlugs/$(incoming().slug)).data.videoId == videoId));
+
+      // Only verified admins can delete videos.
+      allow delete: if isAdmin() && isValidId(videoId);
+    }
+
+    match /videoSlugs/{slug} {
+      // Slug index is only readable/writable by admins so draft/unpublished slugs cannot be probed publicly.
+      allow get: if isAdmin() && isValidSlug(slug);
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+                    isValidSlug(slug) &&
+                    isValidVideoSlug(incoming()) &&
+                    existsAfter(/databases/$(database)/documents/videos/$(incoming().videoId));
+
+      allow update: if false;
+
+      allow delete: if isAdmin() && isValidSlug(slug);
     }
 
     match /users/{userId} {
-      // Only admins can read user data
-      allow read: if isAdmin() || isOwner(userId);
-      
-      // Only existing admins can create new admins, or the default admin
-      allow create: if isAdmin() && isValidUser() && isOwner(userId);
-      
-      // Only admins can update
-      allow update: if isAdmin() && isValidUser() && areImmutableFieldsUnchanged(['role', 'email']);
-      
+      // Only admins or the owner can read user data
+      allow get: if isValidId(userId) && (isAdmin() || isOwner(userId));
+      allow list: if isAdmin();
+
+      // Only existing admins can create their user record
+      allow create: if isAdmin() && isValidId(userId) && isValidUser(incoming()) && isOwner(userId);
+
+      // Only admins can update (role and email remain immutable)
+      allow update: if isAdmin() && isValidId(userId) && isValidUser(incoming()) && areImmutableFieldsUnchanged(['role', 'email']);
+
       allow delete: if false;
     }
   }

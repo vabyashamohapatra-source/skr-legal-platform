@@ -5,11 +5,13 @@ import { motion } from 'motion/react';
 import { Link } from 'react-router-dom';
 import { format } from 'date-fns';
 import Navbar from '../components/Navbar';
+import { isSafeHttpsUrl } from '../utils/media';
 
 interface BlogPost {
   id: string;
   title: string;
   excerpt: string;
+  coverImageUrl?: string;
   createdAt: any;
   published: boolean;
 }
@@ -73,8 +75,18 @@ export default function Blog() {
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: i * 0.1 }}
-                className="group bg-[#0a1142] border border-white/5 hover:border-[#d4af37]/50 transition-colors flex flex-col h-full"
+                className="group bg-[#0a1142] border border-white/5 hover:border-[#d4af37]/50 transition-colors flex flex-col h-full overflow-hidden"
               >
+                {post.coverImageUrl && isSafeHttpsUrl(post.coverImageUrl) && (
+                  <div className="aspect-video w-full overflow-hidden bg-[#020518]">
+                    <img
+                      src={post.coverImageUrl}
+                      alt={post.title}
+                      loading="lazy"
+                      className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-500"
+                    />
+                  </div>
+                )}
                 <div className="p-8 flex-grow flex flex-col">
                   <div className="text-[#d4af37] text-xs uppercase tracking-widest mb-4">
                     {post.createdAt?.toDate ? format(post.createdAt.toDate(), 'MMMM d, yyyy') : 'Recent'}
